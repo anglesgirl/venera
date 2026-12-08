@@ -2,6 +2,11 @@ name: Build ALL
 run-name: Build ALL
 on:
   workflow_dispatch: {}
+  push:
+    # Temporary: trigger CI on this test branch only, so the workflow gets
+    # indexed and runs on the fresh fork (workflow_dispatch cannot find it
+    # until GitHub registers workflows). Revert before merging to master.
+    branches: [ech/rhttp-0.18]
   release:
     types: [published]
 
