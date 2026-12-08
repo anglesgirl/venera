@@ -115,6 +115,7 @@ jobs:
         run: |
           if [ ! -s android/keystore.jks ]; then
             echo "No ANDROID_KEYSTORE secret, generating throwaway test keystore"
+            rm -f android/keystore.jks
             keytool -genkeypair -keystore android/keystore.jks -alias venera-test -keyalg RSA -keysize 2048 -validity 10000 -storepass testpass123 -keypass testpass123 -dname "CN=Venera Test, OU=Test, O=Test, L=Test, ST=Test, C=CN"
             printf 'storePassword=testpass123\nkeyPassword=testpass123\nkeyAlias=venera-test\nstoreFile=../keystore.jks\n' > android/key.properties
           fi
