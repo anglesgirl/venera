@@ -798,11 +798,12 @@ packages:
   rhttp:
     dependency: "direct main"
     description:
-      name: rhttp
-      sha256: b111638045b730f825a85cb045017b5bd3dfb47b38e98eb293b0519ee6050f2e
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.15.1"
+      path: "rhttp"
+      ref: "39a3d766139c34c672561b13877438994afbb4cd"
+      resolved-ref: "39a3d766139c34c672561b13877438994afbb4cd"
+      url: "https://github.com/anglesgirl/rhttp"
+    source: git
+    version: "0.18.0"
   screen_retriever:
     dependency: transitive
     description:
