@@ -106,6 +106,18 @@ jobs:
         with:
           distribution: 'oracle'
           java-version: '17'
+      - name: Generate throwaway keystore if no secret (temporary, test builds only)
+        # The fork has no ANDROID_KEYSTORE secret yet, so the decode step
+        # above leaves an empty keystore.jks and Gradle fails with
+        # "Cannot convert 'null' to File". Generate a throwaway keystore so
+        # CI can still produce a signed test APK. Remove this step once the
+        # real ANDROID_KEYSTORE / ANDROID_KEY_PROPERTIES secrets are added.
+        run: |
+          if [ ! -s android/keystore.jks ]; then
+            echo "No ANDROID_KEYSTORE secret, generating throwaway test keystore"
+            keytool -genkeypair -keystore android/keystore.jks -alias venera-test -keyalg RSA -keysize 2048 -validity 10000 -storepass testpass123 -keypass testpass123 -dname "CN=Venera Test, OU=Test, O=Test, L=Test, ST=Test, C=CN"
+            printf 'storePassword=testpass123\nkeyPassword=testpass123\nkeyAlias=venera-test\nstoreFile=../keystore.jks\n' > android/key.properties
+          fi
       - name: Check rust-toolchain.toml
         run: rustup show
       - run: flutter pub get
