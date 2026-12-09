@@ -97,8 +97,8 @@ void _checkOldConfigs() {
   }
 
   if (appdata.settings['comicSourceListUrl'].toString().contains("git.nyne.dev")) {
-    // migrate to jsdelivr cdn
-    appdata.settings['comicSourceListUrl'] = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json";
+    // migrate to own mirror: jsDelivr gets RST on domestic mobile networks
+    appdata.settings['comicSourceListUrl'] = "https://gh.anglesya.win/venera-app/venera-configs/raw/main/index.json";
     appdata.saveData();
   }
 }
