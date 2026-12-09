@@ -47,8 +47,13 @@ class EchManager {
   static const _negativeTtl = Duration(minutes: 10);
 
   /// Built-in public DoH endpoints (JSON API), tried in order after the
-  /// user-configured endpoint (if any).
+  /// user-configured endpoint (if any). Ali + 360 first: they are domestic
+  /// services and reachable on the user's network, while
+  /// cloudflare-dns.com and dns.google are RST there, so ECH config could
+  /// never be fetched from them.
   static const _publicDohEndpoints = [
+    'https://dns.alidns.com/resolve',
+    'https://doh.360.cn/resolve',
     'https://cloudflare-dns.com/dns-query',
     'https://dns.google/resolve',
   ];
@@ -213,11 +218,19 @@ class EchManager {
 
   /// Extract and base64-decode the `ech=` parameter from one HTTPS record
   /// in presentation format, e.g. `1 . alpn=h2 ech=AAA... ipv4hint=...`.
-  /// Returns null when the record has no `ech=` or it cannot be decoded.
+  /// Ali/360 quote every parameter value (`ech="AAA..."`), Cloudflare and
+  /// Google do not (`ech=AAA...`); both forms are accepted. Returns null
+  /// when the record has no `ech=` or it cannot be decoded.
   Uint8List? _extractEch(String record) {
     for (final part in record.split(' ')) {
       if (!part.startsWith('ech=')) continue;
-      final value = part.substring(4);
+      var value = part.substring(4);
+      // Strip surrounding quotes (Ali/360 presentation format).
+      if (value.length >= 2 &&
+          ((value.startsWith('"') && value.endsWith('"')) ||
+              (value.startsWith("'") && value.endsWith("'")))) {
+        value = value.substring(1, value.length - 1);
+      }
       if (value.isEmpty) return null;
       try {
         return base64Decode(value);
