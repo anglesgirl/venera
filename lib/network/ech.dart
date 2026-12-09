@@ -121,6 +121,20 @@ class EchManager {
     _negativeCache.remove(host);
   }
 
+  /// Record that ECH for [host] failed deterministically (e.g. the server
+  /// presented a certificate that does not match the host: the edge could
+  /// not decrypt the inner SNI and answered with its own default cert).
+  /// Refreshing the config or retrying ECH cannot fix that, so remember
+  /// the host in the negative cache: for the next ~10 minutes it falls
+  /// straight back to fragmentation instead of retrying ECH on every
+  /// request. The shared config itself is left alone — it works fine
+  /// for hosts the edge actually serves.
+  void recordDeterministicFailure(String host) {
+    host = host.toLowerCase();
+    _cache.remove(host);
+    _negativeCache[host] = DateTime.now();
+  }
+
   Future<Uint8List?> _fetchEchConfig(String host) async {
     for (final endpoint in _dohEndpoints) {
       final bytes = await _queryDoh(endpoint, host);

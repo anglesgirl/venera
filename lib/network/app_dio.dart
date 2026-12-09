@@ -300,13 +300,23 @@ class RHttpAdapter implements HttpClientAdapter {
   /// One rhttp request, with the ECH retry chain.
   ///
   /// 1. First attempt with ECH (when a config is available for the host).
-  /// 2. If it fails and ECH was in use, the cached config may have just
-  ///    rotated: invalidate it, fetch a fresh config, retry once with ECH.
-  /// 3. Still failing: fall back to a plaintext-SNI request with TLS
+  /// 2. If it fails with a certificate error, the failure is
+  ///    deterministic: the server presented a certificate that does not
+  ///    match the host (e.g. shared ECH used against a non-Cloudflare
+  ///    edge, which cannot decrypt the inner SNI and serves its own
+  ///    default certificate). Refreshing the config or retrying ECH
+  ///    cannot change the certificate the server presents, so ECH is
+  ///    not retried: the host is recorded as a deterministic ECH
+  ///    failure (negative cache, ~10 min) and the request falls back
+  ///    to a plaintext-SNI request with TLS record fragmentation.
+  /// 3. If it fails with a network error or timeout, the cached config
+  ///    may have just rotated: invalidate it, fetch a fresh config,
+  ///    retry once with ECH.
+  /// 4. Still failing: fall back to a plaintext-SNI request with TLS
   ///    record fragmentation (if enabled in settings).
   ///
   /// Retries only apply to requests without a body stream (a consumed
-  /// upload stream cannot be replayed). Steps 2-3 are skipped when ECH
+  /// upload stream cannot be replayed). Steps 2-4 are skipped when ECH
   /// was not in use, so non-ECH requests behave exactly as before.
   Future<rhttp.HttpResponse> _requestWithEchRetry(
     RequestOptions options,
@@ -321,6 +331,23 @@ class RHttpAdapter implements HttpClientAdapter {
     try {
       return await _doRequest(options, requestStream, settings);
     } catch (e) {
+      if (_isCertificateError(e)) {
+        // Deterministic failure (see doc comment above): do not retry
+        // ECH and do not refresh the config. Record it so the next
+        // requests for this host skip ECH for a while, then fall back
+        // to fragmentation.
+        Log.warning(
+          "ECH",
+          "ECH failed for ${options.uri.host} with a certificate error, "
+          "skipping ECH retry and falling back to TLS fragmentation: $e",
+        );
+        EchManager.instance.recordDeterministicFailure(options.uri.host);
+        final plainSettings = await settingsFor(
+          options.uri,
+          useEch: false,
+        );
+        return await _doRequest(options, requestStream, plainSettings);
+      }
       // Warning (not info): ECH retry/fallback state must survive the
       // log cap's info-first eviction, or a failed ECH attempt is
       // invisible in an exported log.
@@ -337,11 +364,22 @@ class RHttpAdapter implements HttpClientAdapter {
       try {
         return await _doRequest(options, requestStream, freshSettings);
       } catch (e2) {
-        Log.warning(
-          "ECH",
-          "ECH retry failed for ${options.uri.host}, "
-          "falling back to plaintext SNI + TLS fragmentation: $e2",
-        );
+        if (_isCertificateError(e2)) {
+          // Same deterministic failure, only seen on the retry: record
+          // it so the next requests skip ECH, then fall back.
+          Log.warning(
+            "ECH",
+            "ECH retry failed for ${options.uri.host} with a certificate "
+            "error, falling back to TLS fragmentation: $e2",
+          );
+          EchManager.instance.recordDeterministicFailure(options.uri.host);
+        } else {
+          Log.warning(
+            "ECH",
+            "ECH retry failed for ${options.uri.host}, "
+            "falling back to plaintext SNI + TLS fragmentation: $e2",
+          );
+        }
         final plainSettings = await settingsFor(
           options.uri,
           useEch: false,
@@ -349,6 +387,19 @@ class RHttpAdapter implements HttpClientAdapter {
         return await _doRequest(options, requestStream, plainSettings);
       }
     }
+  }
+
+  /// True when [e] is a TLS certificate error: the handshake got far
+  /// enough for the server to present a certificate, but it does not
+  /// validate for the requested host (name mismatch, expired, revoked,
+  /// unknown issuer). A fresh ECH config cannot change the certificate
+  /// the server presents, so such a failure is deterministic and ECH
+  /// must not be retried for this host.
+  static bool _isCertificateError(Object e) {
+    if (e is rhttp.RhttpInvalidCertificateException) return true;
+    // Safety net: the same error wrapped or rethrown as another type
+    // still carries its rustls name in the message.
+    return e.toString().contains('InvalidCertificate');
   }
 
   Future<rhttp.HttpResponse> _doRequest(
