@@ -103,7 +103,10 @@ class EchManager {
       await Future.delayed(const Duration(milliseconds: 700));
     }
     _negativeCache[host] = DateTime.now();
-    Log.info("ECH", "No ECH config for $host (all DoH attempts failed)");
+    // Warning (not info): the 500-entry log cap evicts info entries first,
+    // and a flood of image-response info lines would otherwise erase the
+    // only record of why ECH was not used for this host.
+    Log.warning("ECH", "No ECH config for $host (all DoH attempts failed)");
     return null;
   }
 

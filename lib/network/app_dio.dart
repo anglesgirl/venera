@@ -211,7 +211,9 @@ class RHttpAdapter implements HttpClientAdapter {
       fragmentSize = size is num ? size.toInt() : 500;
       if (fragmentSize < 32) fragmentSize = 32;
       if (fragmentSize > 16384) fragmentSize = 16384;
-      Log.info("ECH", "No ECH config for ${uri.host}, using TLS fragmentation ($fragmentSize)");
+      // Warning (not info): this is the only record of why ECH was not
+      // used for this host; info entries are evicted first by the log cap.
+      Log.warning("ECH", "No ECH config for ${uri.host}, using TLS fragmentation ($fragmentSize)");
     }
 
     return rhttp.ClientSettings(
@@ -309,7 +311,10 @@ class RHttpAdapter implements HttpClientAdapter {
     try {
       return await _doRequest(options, requestStream, settings);
     } catch (e) {
-      Log.info(
+      // Warning (not info): ECH retry/fallback state must survive the
+      // log cap's info-first eviction, or a failed ECH attempt is
+      // invisible in an exported log.
+      Log.warning(
         "ECH",
         "Request failed with ECH for ${options.uri.host}, "
         "refreshing config and retrying: $e",
@@ -322,7 +327,7 @@ class RHttpAdapter implements HttpClientAdapter {
       try {
         return await _doRequest(options, requestStream, freshSettings);
       } catch (e2) {
-        Log.info(
+        Log.warning(
           "ECH",
           "ECH retry failed for ${options.uri.host}, "
           "falling back to plaintext SNI + TLS fragmentation: $e2",
