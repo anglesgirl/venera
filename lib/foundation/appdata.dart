@@ -213,6 +213,10 @@ class Settings with ChangeNotifier {
     'onClickFavorite': 'viewDetail', // viewDetail, read
     'enableDnsOverrides': false,
     'dnsOverrides': {},
+    'enableEch': true,
+    'echDohEndpoint': '',
+    'enableTlsFragmentation': true,
+    'tlsFragmentSize': 500,
     'enableCustomImageProcessing': false,
     'customImageProcessing': defaultCustomImageProcessing,
     'sni': true,

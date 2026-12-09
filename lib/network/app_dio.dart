@@ -12,6 +12,7 @@ import 'package:venera/network/proxy.dart';
 import '../foundation/app.dart';
 import 'cloudflare.dart';
 import 'cookie_jar.dart';
+import 'ech.dart';
 
 export 'package:dio/dio.dart';
 
@@ -175,8 +176,43 @@ class AppDio with DioMixin {
 }
 
 class RHttpAdapter implements HttpClientAdapter {
-  Future<rhttp.ClientSettings> get settings async {
+  /// Build the rhttp settings for one request. When [useEch] is true, the
+  /// ECH config for [uri].host is fetched (cached, see [EchManager]) and
+  /// passed to the Rust side, which builds an ECH-enabled TLS config for
+  /// that one domain. When no ECH config is available, TLS record
+  /// fragmentation is used instead (if enabled in settings): the
+  /// ClientHello is split into small TLS records as a best-effort fallback.
+  /// ECH is always the primary path; fragmentation is only the fallback.
+  Future<rhttp.ClientSettings> settingsFor(
+    Uri uri, {
+    bool useEch = true,
+    bool forceRefresh = false,
+  }) async {
     var proxy = await getProxy();
+
+    Uint8List? echConfig;
+    if (useEch) {
+      echConfig = await EchManager.instance.getEchConfig(
+        uri.host,
+        forceRefresh: forceRefresh,
+      );
+      if (echConfig != null) {
+        Log.info("ECH", "ECH enabled for ${uri.host}");
+      }
+    }
+
+    // No ECH for this host: fall back to TLS record fragmentation
+    // (default on, 500 bytes) so the SNI is at least split across
+    // records instead of going out in one plaintext ClientHello.
+    int? fragmentSize;
+    if (echConfig == null &&
+        appdata.settings['enableTlsFragmentation'] != false) {
+      final size = appdata.settings['tlsFragmentSize'];
+      fragmentSize = size is num ? size.toInt() : 500;
+      if (fragmentSize < 32) fragmentSize = 32;
+      if (fragmentSize > 16384) fragmentSize = 16384;
+      Log.info("ECH", "No ECH config for ${uri.host}, using TLS fragmentation ($fragmentSize)");
+    }
 
     return rhttp.ClientSettings(
       proxySettings: proxy == null
@@ -191,8 +227,11 @@ class RHttpAdapter implements HttpClientAdapter {
       throwOnStatusCode: false,
       dnsSettings: rhttp.DnsSettings.static(overrides: _getOverrides()),
       tlsSettings: rhttp.TlsSettings(
+        rootCertSource: rhttp.RootCertSource.platform,
         sni: appdata.settings['sni'] != false,
         verifyCertificates: appdata.settings['ignoreBadCertificate'] != true,
+        echConfigList: echConfig,
+        maxFragmentSize: fragmentSize,
       ),
     );
   }
@@ -227,20 +266,7 @@ class RHttpAdapter implements HttpClientAdapter {
       options.headers['User-Agent'] = "venera/v${App.version}";
     }
 
-    var res = await rhttp.Rhttp.request(
-      method: rhttp.HttpMethod(options.method),
-      url: options.uri.toString(),
-      settings: await settings,
-      expectBody: rhttp.HttpExpectBody.stream,
-      body: requestStream == null ? null : rhttp.HttpBody.stream(requestStream),
-      headers: rhttp.HttpHeaders.rawMap(
-        Map.fromEntries(
-          options.headers.entries.map(
-            (e) => MapEntry(e.key, e.value.toString().trim()),
-          ),
-        ),
-      ),
-    );
+    final res = await _requestWithEchRetry(options, requestStream);
     if (res is! rhttp.HttpStreamResponse) {
       throw Exception("Invalid response type: ${res.runtimeType}");
     }
@@ -256,6 +282,78 @@ class RHttpAdapter implements HttpClientAdapter {
       statusMessage: _getStatusMessage(res.statusCode),
       isRedirect: false,
       headers: headers,
+    );
+  }
+
+  /// One rhttp request, with the ECH retry chain.
+  ///
+  /// 1. First attempt with ECH (when a config is available for the host).
+  /// 2. If it fails and ECH was in use, the cached config may have just
+  ///    rotated: invalidate it, fetch a fresh config, retry once with ECH.
+  /// 3. Still failing: fall back to a plaintext-SNI request with TLS
+  ///    record fragmentation (if enabled in settings).
+  ///
+  /// Retries only apply to requests without a body stream (a consumed
+  /// upload stream cannot be replayed). Steps 2-3 are skipped when ECH
+  /// was not in use, so non-ECH requests behave exactly as before.
+  Future<rhttp.HttpResponse> _requestWithEchRetry(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+  ) async {
+    final settings = await settingsFor(options.uri);
+    final echUsed = settings.tlsSettings?.echConfigList?.isNotEmpty ?? false;
+    if (!echUsed || requestStream != null) {
+      return _doRequest(options, requestStream, settings);
+    }
+
+    try {
+      return await _doRequest(options, requestStream, settings);
+    } catch (e) {
+      Log.info(
+        "ECH",
+        "Request failed with ECH for ${options.uri.host}, "
+        "refreshing config and retrying: $e",
+      );
+      EchManager.instance.invalidate(options.uri.host);
+      final freshSettings = await settingsFor(
+        options.uri,
+        forceRefresh: true,
+      );
+      try {
+        return await _doRequest(options, requestStream, freshSettings);
+      } catch (e2) {
+        Log.info(
+          "ECH",
+          "ECH retry failed for ${options.uri.host}, "
+          "falling back to plaintext SNI + TLS fragmentation: $e2",
+        );
+        final plainSettings = await settingsFor(
+          options.uri,
+          useEch: false,
+        );
+        return await _doRequest(options, requestStream, plainSettings);
+      }
+    }
+  }
+
+  Future<rhttp.HttpResponse> _doRequest(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    rhttp.ClientSettings settings,
+  ) {
+    return rhttp.Rhttp.request(
+      method: rhttp.HttpMethod(options.method),
+      url: options.uri.toString(),
+      settings: settings,
+      expectBody: rhttp.HttpExpectBody.stream,
+      body: requestStream == null ? null : rhttp.HttpBody.stream(requestStream),
+      headers: rhttp.HttpHeaders.rawMap(
+        Map.fromEntries(
+          options.headers.entries.map(
+            (e) => MapEntry(e.key, e.value.toString().trim()),
+          ),
+        ),
+      ),
     );
   }
 

@@ -449,10 +449,10 @@ packages:
     dependency: transitive
     description:
       name: flutter_rust_bridge
-      sha256: "37ef40bc6f863652e865f0b2563ea07f0d3c58d8efad803cc01933a4b2ee067e"
+      sha256: ec69331e2335ab4d456c0a9fc700892c2c85b72b9c0cb39df3ecfe8833d5d5c8
       url: "https://pub.dev"
     source: hosted
-    version: "2.11.1"
+    version: "2.13.0"
   flutter_saf:
     dependency: "direct main"
     description:
@@ -650,6 +650,14 @@ packages:
       url: "https://github.com/venera-app/lodepng_flutter"
     source: git
     version: "0.0.1"
+  logging:
+    dependency: transitive
+    description:
+      name: logging
+      sha256: c8245ada5f1717ed44271ed1c26b8ce85ca3228fd2ffdb75468ab01979309d61
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.3.0"
   matcher:
     dependency: transitive
     description:
@@ -798,9 +806,9 @@ packages:
   rhttp:
     dependency: "direct main"
     description:
-      path: "rhttp"
-      ref: "39a3d766139c34c672561b13877438994afbb4cd"
-      resolved-ref: "39a3d766139c34c672561b13877438994afbb4cd"
+      path: rhttp
+      ref: e24120c8d27a462ea5d11ce4b4189cd7ea90473b
+      resolved-ref: e24120c8d27a462ea5d11ce4b4189cd7ea90473b
       url: "https://github.com/anglesgirl/rhttp"
     source: git
     version: "0.18.0"

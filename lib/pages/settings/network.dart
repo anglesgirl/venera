@@ -242,6 +242,9 @@ class _DNSOverrides extends StatefulWidget {
 class __DNSOverridesState extends State<_DNSOverrides> {
   var overrides = <(TextEditingController, TextEditingController)>[];
 
+  late final TextEditingController _echDohController;
+  late final TextEditingController _fragmentSizeController;
+
   @override
   void initState() {
     for (var entry in (appdata.settings['dnsOverrides'] as Map).entries) {
@@ -252,6 +255,15 @@ class __DNSOverridesState extends State<_DNSOverrides> {
         ));
       }
     }
+    _echDohController = TextEditingController(
+      text: appdata.settings['echDohEndpoint'] as String? ?? '',
+    );
+    _fragmentSizeController = TextEditingController(
+      text: (appdata.settings['tlsFragmentSize'] as num?)
+              ?.toInt()
+              .toString() ??
+          '500',
+    );
     super.initState();
   }
 
@@ -262,6 +274,11 @@ class __DNSOverridesState extends State<_DNSOverrides> {
       map[entry.$1.text] = entry.$2.text;
     }
     appdata.settings['dnsOverrides'] = map;
+    appdata.settings['echDohEndpoint'] = _echDohController.text.trim();
+    final fragSize = int.tryParse(_fragmentSizeController.text.trim());
+    if (fragSize != null) {
+      appdata.settings['tlsFragmentSize'] = fragSize.clamp(32, 16384);
+    }
     appdata.saveData();
     JsEngine().resetDio();
     super.dispose();
@@ -281,6 +298,46 @@ class __DNSOverridesState extends State<_DNSOverrides> {
             _SwitchSetting(
               title: "Server Name Indication",
               settingKey: "sni",
+            ),
+            _SwitchSetting(
+              title: "Encrypted ClientHello (ECH)",
+              settingKey: "enableEch",
+              subtitle:
+                  "Encrypt the SNI for domains that publish an ECH config. "
+                  "Without a config, TLS record fragmentation is used instead.",
+            ),
+            const SizedBox(height: 8),
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                controller: _echDohController,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: "ECH DoH Endpoint".tl,
+                  hintText: "Empty = cloudflare-dns.com, dns.google",
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            _SwitchSetting(
+              title: "TLS Record Fragmentation",
+              settingKey: "enableTlsFragmentation",
+              subtitle:
+                  "Split the ClientHello into small TLS records when a domain "
+                  "has no ECH config, or when ECH fails. Less reliable than ECH.",
+            ),
+            const SizedBox(height: 8),
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                controller: _fragmentSizeController,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: "Fragment Size (bytes)".tl,
+                  hintText: "500 (32-16384)",
+                ),
+              ),
             ),
             const SizedBox(height: 8),
             Container(
