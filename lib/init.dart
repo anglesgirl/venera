@@ -46,8 +46,9 @@ Future<void> init() async {
   final doh = (appdata.settings['echDohEndpoint'] as String?)?.trim() ?? '';
   final sharedSrc =
       (appdata.settings['echSharedSource'] as String?)?.trim() ?? '';
+  final certSrc = (appdata.settings['rootCertSource'] as String?) ?? 'webpki';
   Log.versionMarker =
-      "Venera ${App.version} | $networkStack | ECH: ${echOn ? 'on' : 'off'} (DoH: ${doh.isEmpty ? 'default' : 'custom'}, shared: ${sharedSrc.isEmpty ? 'cloudflare-ech.com' : sharedSrc}) | Fragment: ${fragOn ? 'on ($fragSize)' : 'off'}";
+      "Venera ${App.version} | $networkStack | ECH: ${echOn ? 'on' : 'off'} (DoH: ${doh.isEmpty ? 'default' : 'custom'}, shared: ${sharedSrc.isEmpty ? 'cloudflare-ech.com' : sharedSrc}) | Fragment: ${fragOn ? 'on ($fragSize)' : 'off'} | Certs: $certSrc";
   Log.info("Version", Log.versionMarker);
   await SingleInstanceCookieJar.createInstance();
   try {

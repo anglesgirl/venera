@@ -231,7 +231,15 @@ class RHttpAdapter implements HttpClientAdapter {
       throwOnStatusCode: false,
       dnsSettings: rhttp.DnsSettings.static(overrides: _getOverrides()),
       tlsSettings: rhttp.TlsSettings(
-        rootCertSource: rhttp.RootCertSource.platform,
+        // webpki (bundled Mozilla roots) is the default: the platform
+        // verifier on Android 17+ also runs a revocation check after
+        // chain validation, and when the OCSP/CRL responder is
+        // unreachable it reports a valid certificate as Revoked.
+        // webpki does no revocation checking, so that false positive
+        // cannot happen. The system store stays available as an option.
+        rootCertSource: appdata.settings['rootCertSource'] == 'platform'
+            ? rhttp.RootCertSource.platform
+            : rhttp.RootCertSource.webpki,
         sni: appdata.settings['sni'] != false,
         verifyCertificates: appdata.settings['ignoreBadCertificate'] != true,
         echConfigList: echConfig,

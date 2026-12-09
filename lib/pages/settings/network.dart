@@ -358,6 +358,18 @@ class __DNSOverridesState extends State<_DNSOverrides> {
               ),
             ),
             const SizedBox(height: 8),
+            SelectSetting(
+              title: "Certificate Roots".tl,
+              settingKey: "rootCertSource",
+              optionTranslation: {
+                "webpki": "Bundled (Mozilla)".tl,
+                "platform": "System Store".tl,
+              },
+              help: "Bundled roots do not check revocation. The system store "
+                  "may report a valid certificate as revoked when its "
+                  "OCSP/CRL responder is unreachable.",
+            ),
+            const SizedBox(height: 8),
             Container(
               height: 1,
               margin: EdgeInsets.symmetric(horizontal: 8),

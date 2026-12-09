@@ -218,6 +218,7 @@ class Settings with ChangeNotifier {
     'echSharedSource': 'cloudflare-ech.com',
     'enableTlsFragmentation': true,
     'tlsFragmentSize': 500,
+    'rootCertSource': 'webpki', // webpki (bundled Mozilla roots) or platform (system store)
     'enableCustomImageProcessing': false,
     'customImageProcessing': defaultCustomImageProcessing,
     'sni': true,
