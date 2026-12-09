@@ -36,6 +36,17 @@ extension _FutureInit<T> on Future<T> {
 
 Future<void> init() async {
   await App.init().wait();
+  // Version marker: identifies the exact build in an exported log.
+  // The network stack string is the distinguisher between builds that
+  // share the same version number (e.g. rhttp018 vs ech1, both 1.6.3).
+  const networkStack = "rhttp 0.18.0 (anglesgirl/rhttp ech)";
+  final echOn = appdata.settings['enableEch'] != false;
+  final fragOn = appdata.settings['enableTlsFragmentation'] != false;
+  final fragSize = appdata.settings['tlsFragmentSize'] ?? 500;
+  final doh = (appdata.settings['echDohEndpoint'] as String?)?.trim() ?? '';
+  Log.versionMarker =
+      "Venera ${App.version} | $networkStack | ECH: ${echOn ? 'on' : 'off'} (DoH: ${doh.isEmpty ? 'default' : 'custom'}) | Fragment: ${fragOn ? 'on ($fragSize)' : 'off'}";
+  Log.info("Version", Log.versionMarker);
   await SingleInstanceCookieJar.createInstance();
   try {
     var futures = [

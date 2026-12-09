@@ -105,9 +105,19 @@ class Log {
 
   static void clear() => _logs.clear();
 
+  /// Version marker, set once at startup in init().
+  /// Identifies the exact build in an exported log, so a log can never
+  /// be mistaken for another build's. Prepended to every export and
+  /// never evicted by the 500-entry cap (unlike info log entries).
+  static String versionMarker = "";
+
   @override
   String toString() {
-    var res = "Logs\n\n";
+    var res = "Logs\n";
+    if (versionMarker.isNotEmpty) {
+      res += "$versionMarker\n";
+    }
+    res += "\n";
     for (var log in _logs) {
       res += log.toString();
     }
