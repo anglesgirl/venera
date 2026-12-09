@@ -136,16 +136,30 @@ class EchManager {
   }
 
   Future<Uint8List?> _fetchEchConfig(String host) async {
-    for (final endpoint in _dohEndpoints) {
-      final bytes = await _queryDoh(endpoint, host);
-      if (bytes != null) {
-        _cache[host] = _CachedConfig(bytes, DateTime.now());
+    final endpoints = _dohEndpoints;
+    for (var i = 0; i < endpoints.length; i++) {
+      final endpoint = endpoints[i];
+      final answer = await _queryDoh(endpoint, host);
+      if (answer.config != null) {
+        _cache[host] = _CachedConfig(answer.config!, DateTime.now());
         Log.info("ECH", "Fetched ECH config for $host via $endpoint");
-        return bytes;
+        return answer.config;
       }
-      // First attempt failed: sleep 700ms before the next attempt, so a
-      // not-yet-ready config gets a second chance instead of failing closed.
-      await Future.delayed(const Duration(milliseconds: 700));
+      if (answer.outcome == _DohOutcome.noConfig) {
+        // The endpoint answered normally: this domain publishes no
+        // `ech=`. Another resolver would return the same record, so
+        // asking the remaining endpoints only burns seconds on dead
+        // ones (RST/timeout) with 700ms sleeps between them. Go
+        // straight to the shared fallback instead.
+        break;
+      }
+      // Network failure: give the next endpoint a chance, with a short
+      // pause so a not-yet-ready config gets a second chance instead of
+      // failing closed. No sleep after the last endpoint: there is
+      // nothing left to try.
+      if (i < endpoints.length - 1) {
+        await Future.delayed(const Duration(milliseconds: 700));
+      }
     }
     // No config of its own: fall back to the shared ECH config from the
     // source domain (default cloudflare-ech.com). A shared config only
@@ -178,23 +192,34 @@ class EchManager {
       Log.warning("ECH", "Using shared ECH config from $source for $host");
       return cached.bytes;
     }
-    for (final endpoint in _dohEndpoints) {
-      final bytes = await _queryDoh(endpoint, source);
-      if (bytes != null) {
-        _cache[source] = _CachedConfig(bytes, DateTime.now());
-        _cache[host] = _CachedConfig(bytes, DateTime.now());
+    final endpoints = _dohEndpoints;
+    for (var i = 0; i < endpoints.length; i++) {
+      final endpoint = endpoints[i];
+      final answer = await _queryDoh(endpoint, source);
+      if (answer.config != null) {
+        _cache[source] = _CachedConfig(answer.config!, DateTime.now());
+        _cache[host] = _CachedConfig(answer.config!, DateTime.now());
         Log.warning("ECH", "Using shared ECH config from $source for $host");
-        return bytes;
+        return answer.config;
       }
-      await Future.delayed(const Duration(milliseconds: 700));
+      if (answer.outcome == _DohOutcome.noConfig) {
+        // The source publishes no `ech=`; another resolver would say
+        // the same. Stop instead of burning seconds on dead endpoints.
+        return null;
+      }
+      if (i < endpoints.length - 1) {
+        await Future.delayed(const Duration(milliseconds: 700));
+      }
     }
     return null;
   }
 
-  /// Query one DoH endpoint for the domain's HTTPS record and extract the
-  /// `ech=` parameter. Returns null when the endpoint fails or the record
-  /// carries no `ech=`.
-  Future<Uint8List?> _queryDoh(String endpoint, String host) async {
+  /// Query one DoH endpoint for the domain's HTTPS record and extract
+  /// the `ech=` parameter.
+  Future<({ _DohOutcome outcome, Uint8List? config })> _queryDoh(
+    String endpoint,
+    String host,
+  ) async {
     try {
       final proxy = await getProxy();
       final res = await rhttp.Rhttp.requestText(
@@ -213,20 +238,34 @@ class EchManager {
           throwOnStatusCode: false,
         ),
       );
-      if (res.statusCode != 200) return null;
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final answers = data['Answer'] as List<dynamic>?;
-      if (answers == null) return null;
-      for (final answer in answers) {
-        final record = (answer as Map<String, dynamic>)['data'] as String?;
-        if (record == null) continue;
-        final ech = _extractEch(record);
-        if (ech != null) return ech;
+      if (res.statusCode != 200) {
+        return (outcome: _DohOutcome.failed, config: null);
       }
-      return null;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final status = data['Status'] as int?;
+      // A resolver-side failure (SERVFAIL, REFUSED, ...) says nothing
+      // about the record; try the next endpoint. NOERROR (0) and
+      // NXDOMAIN (3) are definite: the record is absent (or the name
+      // does not exist at all, in which case ECH is moot anyway).
+      if (status != null && status != 0 && status != 3) {
+        return (outcome: _DohOutcome.failed, config: null);
+      }
+      final answers = data['Answer'] as List<dynamic>?;
+      if (answers != null) {
+        for (final answer in answers) {
+          final record = (answer as Map<String, dynamic>)['data'] as String?;
+          if (record == null) continue;
+          final ech = _extractEch(record);
+          if (ech != null) {
+            return (outcome: _DohOutcome.config, config: ech);
+          }
+        }
+      }
+      // Answered normally, no usable `ech=` in the record.
+      return (outcome: _DohOutcome.noConfig, config: null);
     } catch (e) {
       Log.info("ECH", "DoH query failed ($endpoint, $host): $e");
-      return null;
+      return (outcome: _DohOutcome.failed, config: null);
     }
   }
 
@@ -265,6 +304,24 @@ class EchManager {
     return null;
   }
 }
+
+/// What one DoH query established.
+///
+/// - [config]: the endpoint returned an `ech=` and it decoded.
+/// - [noConfig]: the endpoint answered normally (HTTP 200, valid DoH
+///   JSON, NOERROR/NXDOMAIN) but the record carries no usable `ech=`.
+///   This is a definite answer: another resolver would return the
+///   same record, so there is no point trying the next endpoint.
+/// - [failed]: the query never got a usable answer (connection
+///   reset, timeout, non-200, bad JSON, resolver error). Only this
+///   case justifies trying the next endpoint.
+///
+/// Before this, all three cases collapsed to "null" and the caller
+/// kept asking dead endpoints with 700ms sleeps between them: Ali
+/// had already answered "no ech=" for a domain, yet the code still
+/// waited on 360 (RST), cloudflare-dns.com (RST) and dns.google
+/// (~5s timeout), burning ~10s per new domain on the Discover page.
+enum _DohOutcome { config, noConfig, failed }
 
 class _CachedConfig {
   final Uint8List bytes;
