@@ -13,6 +13,18 @@ import 'package:venera/network/proxy.dart';
 /// rhttp's `TlsSettings.echConfigList`, which makes the Rust side build an
 /// ECH-enabled TLS config for that one domain.
 ///
+/// Shared ECH fallback: a domain hosted on Cloudflare that publishes no
+/// `ech=` of its own (e.g. wnacg.com, cdn.jsdelivr.net) can still use ECH
+/// with the config published by a benign Cloudflare domain (default
+/// cloudflare-ech.com). Cloudflare's edge shares one ECH keypair, so the
+/// edge can decrypt the inner ClientHello and route by the inner SNI.
+/// rustls uses the config's `public_name` as the outer (cover) SNI and the
+/// real host as the inner SNI, and never requires them to match — the Rust
+/// side takes only the raw config bytes, no host is ever compared
+/// (see client.rs `build_custom_tls_config`). The shared config is cached
+/// under its own name and under each target host, reusing the same 50-minute
+/// cache as a domain's own config; no separate cache exists.
+///
 /// Notes:
 /// - The DoH request itself never uses ECH (it is the bootstrap), and it
 ///   goes through raw `rhttp.Rhttp` instead of `AppDio`, so there is no
@@ -45,6 +57,17 @@ class EchManager {
   final Map<String, DateTime> _negativeCache = {};
   final Map<String, Future<Uint8List?>> _inflight = {};
 
+  /// Default shared ECH source: a benign Cloudflare domain that publishes
+  /// `ech=`. Used when a target domain publishes no config of its own.
+  static const _defaultSharedSource = 'cloudflare-ech.com';
+
+  /// The shared ECH source domain from settings (empty means the default).
+  String get sharedSource {
+    final custom =
+        (appdata.settings['echSharedSource'] as String?)?.trim() ?? '';
+    return custom.isEmpty ? _defaultSharedSource : custom.toLowerCase();
+  }
+
   List<String> get _dohEndpoints {
     final custom = (appdata.settings['echDohEndpoint'] as String?)?.trim() ?? '';
     if (custom.isEmpty) return _publicDohEndpoints;
@@ -64,6 +87,9 @@ class EchManager {
     if (forceRefresh) {
       _cache.remove(host);
       _negativeCache.remove(host);
+      // The config in use may be a shared one that just rotated; drop it
+      // too so the retry fetches a fresh copy.
+      _cache.remove(sharedSource);
     }
     final cached = _cache[host];
     if (cached != null &&
@@ -102,11 +128,47 @@ class EchManager {
       // not-yet-ready config gets a second chance instead of failing closed.
       await Future.delayed(const Duration(milliseconds: 700));
     }
+    // No config of its own: fall back to the shared ECH config from the
+    // source domain (default cloudflare-ech.com). A shared config only
+    // works when the target is served by the same edge that holds the
+    // shared key (Cloudflare); otherwise the handshake fails and the
+    // retry chain falls back to fragmentation.
+    final shared = await _fetchSharedEchConfig(host);
+    if (shared != null) return shared;
     _negativeCache[host] = DateTime.now();
     // Warning (not info): the 500-entry log cap evicts info entries first,
     // and a flood of image-response info lines would otherwise erase the
     // only record of why ECH was not used for this host.
-    Log.warning("ECH", "No ECH config for $host (all DoH attempts failed)");
+    Log.warning("ECH", "No ECH config for $host (own and shared DoH attempts failed)");
+    return null;
+  }
+
+  /// Fetch the shared ECH config published by the source domain and cache
+  /// it under both the source name and [host], so the target reuses the
+  /// same 50-minute cache as a domain's own config. Returns null when the
+  /// source publishes no `ech=` or all DoH attempts fail.
+  Future<Uint8List?> _fetchSharedEchConfig(String host) async {
+    final source = sharedSource;
+    if (source.isEmpty || source == host) return null;
+    final cached = _cache[source];
+    if (cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _configTtl) {
+      _cache[host] = _CachedConfig(cached.bytes, DateTime.now());
+      // Warning (not info): shared vs own config must stay distinguishable
+      // in an exported log, and info entries are evicted first.
+      Log.warning("ECH", "Using shared ECH config from $source for $host");
+      return cached.bytes;
+    }
+    for (final endpoint in _dohEndpoints) {
+      final bytes = await _queryDoh(endpoint, source);
+      if (bytes != null) {
+        _cache[source] = _CachedConfig(bytes, DateTime.now());
+        _cache[host] = _CachedConfig(bytes, DateTime.now());
+        Log.warning("ECH", "Using shared ECH config from $source for $host");
+        return bytes;
+      }
+      await Future.delayed(const Duration(milliseconds: 700));
+    }
     return null;
   }
 

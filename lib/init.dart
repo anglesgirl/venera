@@ -44,8 +44,10 @@ Future<void> init() async {
   final fragOn = appdata.settings['enableTlsFragmentation'] != false;
   final fragSize = appdata.settings['tlsFragmentSize'] ?? 500;
   final doh = (appdata.settings['echDohEndpoint'] as String?)?.trim() ?? '';
+  final sharedSrc =
+      (appdata.settings['echSharedSource'] as String?)?.trim() ?? '';
   Log.versionMarker =
-      "Venera ${App.version} | $networkStack | ECH: ${echOn ? 'on' : 'off'} (DoH: ${doh.isEmpty ? 'default' : 'custom'}) | Fragment: ${fragOn ? 'on ($fragSize)' : 'off'}";
+      "Venera ${App.version} | $networkStack | ECH: ${echOn ? 'on' : 'off'} (DoH: ${doh.isEmpty ? 'default' : 'custom'}, shared: ${sharedSrc.isEmpty ? 'cloudflare-ech.com' : sharedSrc}) | Fragment: ${fragOn ? 'on ($fragSize)' : 'off'}";
   Log.info("Version", Log.versionMarker);
   await SingleInstanceCookieJar.createInstance();
   try {

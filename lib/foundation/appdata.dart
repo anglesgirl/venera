@@ -215,6 +215,7 @@ class Settings with ChangeNotifier {
     'dnsOverrides': {},
     'enableEch': true,
     'echDohEndpoint': '',
+    'echSharedSource': 'cloudflare-ech.com',
     'enableTlsFragmentation': true,
     'tlsFragmentSize': 500,
     'enableCustomImageProcessing': false,

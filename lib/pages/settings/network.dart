@@ -243,6 +243,7 @@ class __DNSOverridesState extends State<_DNSOverrides> {
   var overrides = <(TextEditingController, TextEditingController)>[];
 
   late final TextEditingController _echDohController;
+  late final TextEditingController _sharedEchController;
   late final TextEditingController _fragmentSizeController;
 
   @override
@@ -257,6 +258,9 @@ class __DNSOverridesState extends State<_DNSOverrides> {
     }
     _echDohController = TextEditingController(
       text: appdata.settings['echDohEndpoint'] as String? ?? '',
+    );
+    _sharedEchController = TextEditingController(
+      text: appdata.settings['echSharedSource'] as String? ?? '',
     );
     _fragmentSizeController = TextEditingController(
       text: (appdata.settings['tlsFragmentSize'] as num?)
@@ -275,6 +279,7 @@ class __DNSOverridesState extends State<_DNSOverrides> {
     }
     appdata.settings['dnsOverrides'] = map;
     appdata.settings['echDohEndpoint'] = _echDohController.text.trim();
+    appdata.settings['echSharedSource'] = _sharedEchController.text.trim();
     final fragSize = int.tryParse(_fragmentSizeController.text.trim());
     if (fragSize != null) {
       appdata.settings['tlsFragmentSize'] = fragSize.clamp(32, 16384);
@@ -304,7 +309,8 @@ class __DNSOverridesState extends State<_DNSOverrides> {
               settingKey: "enableEch",
               subtitle:
                   "Encrypt the SNI for domains that publish an ECH config. "
-                  "Without a config, TLS record fragmentation is used instead.",
+                  "Domains without one fall back to a shared ECH config from "
+                  "the source below, then to TLS record fragmentation.",
             ),
             const SizedBox(height: 8),
             Container(
@@ -315,6 +321,18 @@ class __DNSOverridesState extends State<_DNSOverrides> {
                   border: const OutlineInputBorder(),
                   labelText: "ECH DoH Endpoint".tl,
                   hintText: "Empty = cloudflare-dns.com, dns.google",
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                controller: _sharedEchController,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: "Shared ECH Source".tl,
+                  hintText: "Empty = cloudflare-ech.com",
                 ),
               ),
             ),

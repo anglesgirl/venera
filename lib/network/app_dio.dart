@@ -179,9 +179,11 @@ class RHttpAdapter implements HttpClientAdapter {
   /// Build the rhttp settings for one request. When [useEch] is true, the
   /// ECH config for [uri].host is fetched (cached, see [EchManager]) and
   /// passed to the Rust side, which builds an ECH-enabled TLS config for
-  /// that one domain. When no ECH config is available, TLS record
-  /// fragmentation is used instead (if enabled in settings): the
-  /// ClientHello is split into small TLS records as a best-effort fallback.
+  /// that one domain. When the host publishes no config of its own, the
+  /// shared ECH config from the configured source domain is used instead.
+  /// When no ECH config is available at all, TLS record fragmentation is
+  /// used instead (if enabled in settings): the ClientHello is split into
+  /// small TLS records as a best-effort fallback.
   /// ECH is always the primary path; fragmentation is only the fallback.
   Future<rhttp.ClientSettings> settingsFor(
     Uri uri, {
