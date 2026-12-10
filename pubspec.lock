@@ -807,8 +807,8 @@ packages:
     dependency: "direct main"
     description:
       path: rhttp
-      ref: e24120c8d27a462ea5d11ce4b4189cd7ea90473b
-      resolved-ref: e24120c8d27a462ea5d11ce4b4189cd7ea90473b
+      ref: "96ac958c48052a848370f1cf5b2832139c0851c1"
+      resolved-ref: "96ac958c48052a848370f1cf5b2832139c0851c1"
       url: "https://github.com/anglesgirl/rhttp"
     source: git
     version: "0.18.0"

@@ -189,6 +189,7 @@ class RHttpAdapter implements HttpClientAdapter {
     Uri uri, {
     bool useEch = true,
     bool forceRefresh = false,
+    bool useFragmentation = true,
   }) async {
     var proxy = await getProxy();
 
@@ -208,6 +209,7 @@ class RHttpAdapter implements HttpClientAdapter {
     // records instead of going out in one plaintext ClientHello.
     int? fragmentSize;
     if (echConfig == null &&
+        useFragmentation &&
         appdata.settings['enableTlsFragmentation'] != false) {
       final size = appdata.settings['tlsFragmentSize'];
       fragmentSize = size is num ? size.toInt() : 500;
@@ -231,15 +233,14 @@ class RHttpAdapter implements HttpClientAdapter {
       throwOnStatusCode: false,
       dnsSettings: rhttp.DnsSettings.static(overrides: _getOverrides()),
       tlsSettings: rhttp.TlsSettings(
-        // webpki (bundled Mozilla roots) is the default: the platform
-        // verifier on Android 17+ also runs a revocation check after
-        // chain validation, and when the OCSP/CRL responder is
-        // unreachable it reports a valid certificate as Revoked.
-        // webpki does no revocation checking, so that false positive
-        // cannot happen. The system store stays available as an option.
-        rootCertSource: appdata.settings['rootCertSource'] == 'platform'
-            ? rhttp.RootCertSource.platform
-            : rhttp.RootCertSource.webpki,
+        // Always the bundled Mozilla roots (webpki). The platform
+        // verifier is not used: its OCSP/CRL check reports valid
+        // certificates as Revoked when the responder is unreachable
+        // (Venera log_8: t4.qy0.ru, wn01.link, wnacg.com -- all
+        // verified not revoked by SSL Labs), and the rhttp fork now
+        // maps every trust source to webpki. The app setting is kept
+        // for compatibility but no longer selects a verifier.
+        rootCertSource: rhttp.RootCertSource.webpki,
         sni: appdata.settings['sni'] != false,
         verifyCertificates: appdata.settings['ignoreBadCertificate'] != true,
         echConfigList: echConfig,
@@ -300,12 +301,16 @@ class RHttpAdapter implements HttpClientAdapter {
   /// One rhttp request, with the ECH retry chain.
   ///
   /// 1. First attempt with ECH (when a config is available for the host).
-  /// 2. If it fails with a certificate error, the failure is
-  ///    deterministic: the server presented a certificate that does not
-  ///    match the host (e.g. shared ECH used against a non-Cloudflare
-  ///    edge, which cannot decrypt the inner SNI and serves its own
-  ///    default certificate). Refreshing the config or retrying ECH
-  ///    cannot change the certificate the server presents, so ECH is
+  /// 2. If it fails with a certificate error, or with a TLS alert
+  ///    rejecting the handshake, the failure is deterministic: the
+  ///    server presented a certificate that does not match the host
+  ///    (e.g. shared ECH used against a non-Cloudflare edge, which
+  ///    cannot decrypt the inner SNI and serves its own default
+  ///    certificate), or it rejected the ClientHello itself (e.g.
+  ///    AlertReceived(ProtocolVersion) from a server that cannot parse
+  ///    the ECH extension, or the fragmented records). Refreshing the
+  ///    config or retrying ECH cannot change the certificate the
+  ///    server presents, nor how it parses the handshake, so ECH is
   ///    not retried: the host is recorded as a deterministic ECH
   ///    failure (negative cache, ~10 min) and the request falls back
   ///    to a plaintext-SNI request with TLS record fragmentation.
@@ -314,10 +319,14 @@ class RHttpAdapter implements HttpClientAdapter {
   ///    retry once with ECH.
   /// 4. Still failing: fall back to a plaintext-SNI request with TLS
   ///    record fragmentation (if enabled in settings).
+  /// 5. If the fragmented handshake itself is rejected with a TLS
+  ///    alert, retry once more with plain, unfragmented records.
   ///
   /// Retries only apply to requests without a body stream (a consumed
-  /// upload stream cannot be replayed). Steps 2-4 are skipped when ECH
-  /// was not in use, so non-ECH requests behave exactly as before.
+  /// upload stream cannot be replayed). Steps 2-5 are skipped when ECH
+  /// was not in use, except step 5, which also applies to a direct
+  /// fragmentation request: a server that cannot parse fragmented
+  /// records must still be reachable.
   Future<rhttp.HttpResponse> _requestWithEchRetry(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
@@ -325,28 +334,26 @@ class RHttpAdapter implements HttpClientAdapter {
     final settings = await settingsFor(options.uri);
     final echUsed = settings.tlsSettings?.echConfigList?.isNotEmpty ?? false;
     if (!echUsed || requestStream != null) {
-      return _doRequest(options, requestStream, settings);
+      // No ECH for this host: fragmentation only. If the server
+      // rejects the fragmented handshake, try once without it.
+      return _doRequestWithNoFragRetry(options, requestStream, settings);
     }
 
     try {
       return await _doRequest(options, requestStream, settings);
     } catch (e) {
-      if (_isCertificateError(e)) {
+      if (_isCertificateError(e) || _isTlsAlertError(e)) {
         // Deterministic failure (see doc comment above): do not retry
         // ECH and do not refresh the config. Record it so the next
         // requests for this host skip ECH for a while, then fall back
         // to fragmentation.
         Log.warning(
           "ECH",
-          "ECH failed for ${options.uri.host} with a certificate error, "
+          "ECH failed for ${options.uri.host} ${_failureReason(e)}, "
           "skipping ECH retry and falling back to TLS fragmentation: $e",
         );
         EchManager.instance.recordDeterministicFailure(options.uri.host);
-        final plainSettings = await settingsFor(
-          options.uri,
-          useEch: false,
-        );
-        return await _doRequest(options, requestStream, plainSettings);
+        return _doFragmentFallback(options, requestStream);
       }
       // Warning (not info): ECH retry/fallback state must survive the
       // log cap's info-first eviction, or a failed ECH attempt is
@@ -364,13 +371,13 @@ class RHttpAdapter implements HttpClientAdapter {
       try {
         return await _doRequest(options, requestStream, freshSettings);
       } catch (e2) {
-        if (_isCertificateError(e2)) {
+        if (_isCertificateError(e2) || _isTlsAlertError(e2)) {
           // Same deterministic failure, only seen on the retry: record
           // it so the next requests skip ECH, then fall back.
           Log.warning(
             "ECH",
-            "ECH retry failed for ${options.uri.host} with a certificate "
-            "error, falling back to TLS fragmentation: $e2",
+            "ECH retry failed for ${options.uri.host} ${_failureReason(e2)}, "
+            "falling back to TLS fragmentation: $e2",
           );
           EchManager.instance.recordDeterministicFailure(options.uri.host);
         } else {
@@ -380,13 +387,69 @@ class RHttpAdapter implements HttpClientAdapter {
             "falling back to plaintext SNI + TLS fragmentation: $e2",
           );
         }
-        final plainSettings = await settingsFor(
-          options.uri,
-          useEch: false,
-        );
-        return await _doRequest(options, requestStream, plainSettings);
+        return _doFragmentFallback(options, requestStream);
       }
     }
+  }
+
+  /// Fall back to TLS fragmentation (no ECH). If the server rejects
+  /// the fragmented handshake itself, retry once with plain,
+  /// unfragmented records.
+  Future<rhttp.HttpResponse> _doFragmentFallback(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+  ) async {
+    final plainSettings = await settingsFor(
+      options.uri,
+      useEch: false,
+    );
+    return _doRequestWithNoFragRetry(options, requestStream, plainSettings);
+  }
+
+  /// Do the request; if the server rejects the (fragmented) handshake
+  /// with a TLS alert, retry once with fragmentation disabled. A
+  /// server that cannot parse fragmented records cannot be reached
+  /// any other way, and the SNI is already plaintext without ECH.
+  Future<rhttp.HttpResponse> _doRequestWithNoFragRetry(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    rhttp.ClientSettings settings,
+  ) async {
+    try {
+      return await _doRequest(options, requestStream, settings);
+    } catch (e) {
+      final fragmented = (settings.tlsSettings?.maxFragmentSize ?? 0) > 0;
+      if (requestStream == null && fragmented && _isTlsAlertError(e)) {
+        Log.warning(
+          "ECH",
+          "Fragmented handshake rejected for ${options.uri.host}, "
+          "retrying without fragmentation: $e",
+        );
+        final noFragSettings = await settingsFor(
+          options.uri,
+          useEch: false,
+          useFragmentation: false,
+        );
+        return await _doRequest(options, requestStream, noFragSettings);
+      }
+      rethrow;
+    }
+  }
+
+  /// Short reason for a deterministic ECH failure, for the log.
+  static String _failureReason(Object e) {
+    if (_isCertificateError(e)) return 'with a certificate error';
+    return 'with a TLS alert (the server rejected the handshake)';
+  }
+
+  /// True when [e] is a TLS alert sent by the server during the
+  /// handshake (e.g. AlertReceived(ProtocolVersion)): the server
+  /// rejected the ClientHello itself -- it cannot parse the ECH
+  /// extension, or the fragmented records. A fresh ECH config cannot
+  /// change how the server parses the handshake, so such a failure is
+  /// deterministic for ECH and must not be retried.
+  static bool _isTlsAlertError(Object e) {
+    return e.toString().contains('AlertReceived');
   }
 
   /// True when [e] is a TLS certificate error: the handshake got far

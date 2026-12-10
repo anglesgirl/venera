@@ -61,7 +61,7 @@ dependencies:
   rhttp:
     git:
       url: https://github.com/anglesgirl/rhttp
-      ref: e24120c8d27a462ea5d11ce4b4189cd7ea90473b
+      ref: 96ac958c48052a848370f1cf5b2832139c0851c1
       path: rhttp
   webdav_client:
     git:
